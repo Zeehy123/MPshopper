@@ -41,7 +41,7 @@ export const registerRequest = (username, password) =>
   post("/auth/register/", { username, password });
 
 // requests that need the logged-in user's token
-async function authed(method, path, body) {
+export async function authed(method, path, body) {
   let res;
   try {
     res = await fetch(`${BASE}${path}`, {

@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Check, Plus, ShoppingBasket } from "lucide-react";
+import { Check, Download, Plus, ShoppingBasket } from "lucide-react";
 import { api } from "../api";
 import { useCart } from "../context/CartContext";
 import CartItemRow from "../components/CartItemRow";
 import { formatMoney } from "../utils";
+import { cartFilename, cartToCsv, cartToText, downloadFile } from "../cartExport";
 
 export default function Cart() {
   const { cart, error, updateTrip, finishShopping } = useCart();
@@ -89,6 +90,14 @@ export default function Cart() {
       setMessage(e.message);
     } finally {
       setFinishing(false);
+    }
+  }
+
+  function handleDownload(kind) {
+    if (kind === "csv") {
+      downloadFile(cartFilename("csv"), "\uFEFF" + cartToCsv(cart), "text/csv");
+    } else {
+      downloadFile(cartFilename("txt"), cartToText(cart, { formatMoney }), "text/plain");
     }
   }
 
@@ -192,6 +201,17 @@ export default function Cart() {
           </div>
 
           {message && <p className="error">{message}</p>}
+
+          {cart.items.length > 0 && (
+            <div className="download-row" role="group" aria-label="Download your list">
+              <button type="button" className="secondary" onClick={() => handleDownload("txt")}>
+                <Download size={18} aria-hidden="true" /> List (.txt)
+              </button>
+              <button type="button" className="secondary" onClick={() => handleDownload("csv")}>
+                <Download size={18} aria-hidden="true" /> Sheet (.csv)
+              </button>
+            </div>
+          )}
 
           <button onClick={handleFinish} disabled={finishing || cart.items.length === 0}>
             <Check size={18} aria-hidden="true" /> {finishing ? "Saving" : "Finish shopping"}

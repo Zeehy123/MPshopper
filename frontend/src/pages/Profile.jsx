@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useSync } from "../useSync";
 
@@ -69,6 +70,13 @@ export default function Profile() {
           You are offline. Reconnect to change your username or password.
         </p>
       )}
+
+      <Link to="/household" className="card more-link">
+        <span className="more-text">
+          <strong>Household</strong>
+          <span className="muted">Share your shelf and cart with family</span>
+        </span>
+      </Link>
 
       <form className="card form" onSubmit={handleUsername}>
         <h2>Username</h2>

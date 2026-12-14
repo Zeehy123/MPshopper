@@ -23,6 +23,8 @@ A personal grocery shopping app that works **offline**. Keep your own price list
 - **Tick items off in the cart** as you shop; bought items fade so you can see what is left.
 - **Barcode scanning.** Scan a product to add it to your cart, or scan an unknown one to create it (the name is suggested from the open Open Food Facts database). Works with the camera in Chrome and Edge; elsewhere, type the number or use a USB scanner.
 - **Pantry.** Track what you have at home, set a "running low" level, and add low items to the cart in one tap. Finishing a trip restocks the pantry automatically.
+- **Households.** Create a household and share the invite code: everyone in it uses the same shelf, cart, pantry and history, and changes appear on each phone after syncing. Your own data stays safe in your account if you join someone else's household, and comes back if you leave.
+- **Download your cart** as a printable checklist (.txt) or a spreadsheet (.csv).
 - **Pictures are shrunk on your phone** before saving, so uploads are quick and light on data.
 - **Accounts.** Each person only ever sees their own data.
 
@@ -117,13 +119,14 @@ MPshopper/
 
 ## Known limitations
 
-- Conflicts are resolved by **last edit wins**. That is fine for one person on a few devices, but it is not a collaborative editor.
+- Conflicts are resolved by **last edit wins**. That works for one person on a few devices or a family taking turns, but it is not a live collaborative editor: two people changing the same item at the same moment will keep whichever edit syncs last.
+- A household has up to 10 people. Joining or leaving switches that phone to a different set of data, so changes made offline and not yet synced are asked to be sent first.
 - On the free hosting plan the API sleeps when idle, so the first sync after a quiet spell can take up to a minute. The app itself still opens and works offline.
 - There is no password reset yet.
 
 ## Roadmap
 
-Meal planner that builds a shopping list from recipes (using what the pantry already has), and shared family lists.
+Meal planner that builds a shopping list from recipes (using what the pantry already has). On hold for now.
 
 ## Running the tests
 

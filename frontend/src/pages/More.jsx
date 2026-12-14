@@ -1,8 +1,9 @@
 import { NavLink } from "react-router-dom";
-import { History, ChartColumn, UserRound, ChevronRight } from "lucide-react";
+import { History, ChartColumn, UserRound, Users, ChevronRight } from "lucide-react";
 
 // the phone's bottom bar has room for five tabs, so the rest live here
 const LINKS = [
+  { to: "/household", label: "Household", hint: "Share your shelf and cart with family", Icon: Users },
   { to: "/history", label: "Shopping history", hint: "Past trips, and repeat one", Icon: History },
   { to: "/stats", label: "Stats", hint: "Where your money goes", Icon: ChartColumn },
   { to: "/profile", label: "Your profile", hint: "Username and password", Icon: UserRound },

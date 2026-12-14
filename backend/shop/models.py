@@ -26,7 +26,9 @@ class Category(SyncModel):
 
     class Meta:
         verbose_name_plural = 'categories'
-        constraints=[models.UniqueConstraint(fields=['owner','name'],name='uniq_category_owner_name'),]
+        # Not unique per owner: two people sharing a household can each create
+        # "Dairy" while offline, and a unique rule would then block their sync for good.
+        # The app shows one "Dairy" either way.
 
     def __str__(self):
         return self.name
@@ -134,3 +136,28 @@ class PantryItem(SyncModel):
 
     def __str__(self):
         return f'{self.quantity} of {self.product.name} at home'
+
+
+class Household(models.Model):
+    # A group sharing one shelf, cart, pantry and history. Its data is stored under the
+    # creator's account (owner), so every member reads and writes the same records.
+    name = models.CharField(max_length=80)
+    owner = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='owned_household')
+    invite_code = models.CharField(max_length=8, unique=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    def __str__(self):
+        return self.name
+
+
+class Membership(models.Model):
+    # The creator is not listed here; everyone who joined with the code is.
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='membership')
+    household = models.ForeignKey(
+        Household, on_delete=models.CASCADE, related_name='memberships')
+    joined_at = models.DateTimeField(default=timezone.now)
+
+    def __str__(self):
+        return f'{self.user} in {self.household}'

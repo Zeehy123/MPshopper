@@ -9,8 +9,11 @@ from django.db import IntegrityError, transaction
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
+from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from .households import data_owner
 
 from .models import (
     Category, Store, Product, PriceHistory, Trip, TripItem, Tombstone, PantryItem,
@@ -41,6 +44,34 @@ class SyncError(Exception):
     pass
 
 
+class ParentMissing(SyncError):
+    # a record points at something that no longer exists (someone else deleted it)
+    pass
+
+
+class ScopeChanged(APIException):
+    # This device thinks it holds one set of data (personal, or a household's) but the
+    # account now uses another. Its changes must not be mixed into the other set.
+    status_code = 409
+    default_detail = 'Your shared data changed. Reloading from the server.'
+    default_code = 'scope-changed'
+
+
+def check_scope(request):
+    """
+    Returns whose records to use for this request. The app says which set of data it
+    holds in the X-Data-Scope header: the id of the data owner, "unset" for an empty
+    device, or nothing at all from an older app (which only ever held personal data).
+    """
+    owner = data_owner(request.user)
+    sent = request.headers.get('X-Data-Scope')
+    if sent == 'unset':
+        return owner
+    if (sent or str(request.user.pk)) != str(owner.pk):
+        raise ScopeChanged()
+    return owner
+
+
 def dec(value):
     return None if value is None else Decimal(str(value)).quantize(Decimal('0.01'))
 
@@ -50,7 +81,7 @@ def ref(model, cid, owner):
         return None
     obj = model.objects.filter(client_id=cid, owner=owner).first()
     if obj is None:
-        raise SyncError(f'{model.__name__} {cid} is not on the server yet')
+        raise ParentMissing(f'{model.__name__} {cid} is not on the server')
     return obj
 
 
@@ -122,7 +153,13 @@ def fields(table, w, owner):
 def upsert(table, w, owner):
     model = MODELS[table]
     cid = uuid.UUID(w['id'])
-    data = fields(table, w, owner)
+    try:
+        data = fields(table, w, owner)
+    except ParentMissing as e:
+        # someone sharing this data deleted what this record belongs to; the record has
+        # nowhere to go, and failing here would block everyone's sync for good
+        logger.info('Skipped %s %s: %s', table, w.get('id'), e)
+        return
     obj = model.objects.filter(client_id=cid, owner=owner).first()
     if obj is None:
         model.objects.create(client_id=cid, owner=owner, **data)
@@ -207,7 +244,7 @@ def wire(table, o, request):
 
 class SyncPushView(APIView):
     def post(self, request):
-        owner = request.user
+        owner = check_scope(request)
         upserts = request.data.get('upserts', {})
         deletes = request.data.get('deletes', [])
         try:
@@ -225,7 +262,7 @@ class SyncPushView(APIView):
 
 class SyncPullView(APIView):
     def get(self, request):
-        owner = request.user
+        owner = check_scope(request)
         since = parse_datetime(request.query_params.get('since') or '')
         # a small overlap, so a record saved while we read is never missed
         cursor = timezone.now() - timedelta(seconds=5)
@@ -244,6 +281,7 @@ class SyncPullView(APIView):
             tombs = tombs.filter(deleted_at__gt=since)
 
         return Response({
+            'scope': str(owner.pk),
             'cursor': cursor.isoformat(),
             'changes': changes,
             'deleted': [{'table': t.table, 'id': str(t.client_id)} for t in tombs],
@@ -252,7 +290,8 @@ class SyncPullView(APIView):
 
 class ProductImageView(APIView):
     def post(self, request, client_id):
-        product = Product.objects.filter(client_id=client_id, owner=request.user).first()
+        owner = check_scope(request)
+        product = Product.objects.filter(client_id=client_id, owner=owner).first()
         if product is None:
             return Response({'detail': 'Product is not on the server yet.'}, status=404)
         image = request.FILES.get('image')

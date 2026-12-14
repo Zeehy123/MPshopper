@@ -1,6 +1,6 @@
-import { db, now } from "./db";
+import { db, now, resetLocalData } from "./db";
 import { liveQuery } from "dexie";
-import { authHeaders, getToken, clearAuth } from "./auth";
+import { authHeaders, getAuth, getToken, clearAuth } from "./auth";
 const BASE = import.meta.env.VITE_API_URL;
 const ORDER = [
   "categories",
@@ -12,12 +12,39 @@ const ORDER = [
   "pantry",
 ];
 
+// Says which set of data this device holds: a household's or the person's own. It is
+// the id of whoever owns the data. The server turns the request away if the account
+// has since moved to a different set, so the two never get mixed.
+async function scopeHeader() {
+  const stored = (await db.meta.get("scope"))?.value;
+  if (stored) return String(stored);
+  const hasData =
+    (await db.products.count()) +
+      (await db.trips.count()) +
+      (await db.categories.count()) +
+      (await db.outbox.count()) >
+    0;
+  // data from before households existed is the person's own; an empty device asks
+  return hasData ? String(getAuth()?.userId ?? "") : "unset";
+}
+
 async function call(path, options = {}) {
   const res = await fetch(`${BASE}${path}`, {
     ...options,
-    headers: { ...authHeaders(), ...(options.headers || {}) },
+    headers: {
+      ...authHeaders(),
+      "X-Data-Scope": await scopeHeader(),
+      ...(options.headers || {}),
+    },
     signal: AbortSignal.timeout(70000),
   });
+  if (res.status === 409) {
+    // the account moved to other data (joined, left or was removed from a household)
+    await resetLocalData();
+    const err = new Error("Your shared data changed, so this device is reloading it.");
+    err.scopeReset = true;
+    throw err;
+  }
   if (res.status === 401) {
     clearAuth();
     window.dispatchEvent(new Event("auth-expired"));
@@ -161,7 +188,7 @@ async function uploadImages() {
     try {
       const res = await fetch(`${BASE}/sync/image/${p.id}/`, {
         method: "POST",
-        headers: authHeaders(),
+        headers: { ...authHeaders(), "X-Data-Scope": await scopeHeader() },
         body: form,
         signal: AbortSignal.timeout(60000),
       });
@@ -274,6 +301,7 @@ async function pull() {
       if (p?.image) await db.products.update(id, { imagePending: true });
     }
     await db.meta.put({ key: "cursor", value: data.cursor });
+    if (data.scope) await db.meta.put({ key: "scope", value: String(data.scope) });
   });
   return changed;
 }
@@ -309,7 +337,15 @@ export async function syncNow() {
   setState({ syncing: true });
   let ok = false;
   try {
-    const result = await sync();
+    let result;
+    try {
+      result = await sync();
+    } catch (e) {
+      if (!e.scopeReset) throw e;
+      // the database was emptied: download everything again, and refresh the screens
+      result = await sync();
+      result = { ...result, pulled: result.pulled + 1 };
+    }
     ok = true;
     setState({
       error: "",
@@ -352,4 +388,20 @@ export function startAutoSync() {
   });
 
   syncNow();
+}
+
+// Moves the account into, out of, or within a household.
+// Sends every local change first, does the change on the server, and (when the data set
+// changes) empties this device and downloads the new one from scratch.
+export async function changeHousehold(serverAction, { reset }) {
+  if (!navigator.onLine) throw new Error("You need to be online to do this.");
+  await sync();
+  if ((await db.outbox.count()) > 0) {
+    throw new Error("Some changes have not been sent yet. Try again in a moment.");
+  }
+  const result = await serverAction();
+  if (reset) await resetLocalData();
+  await syncNow();
+  setState({ dataVersion: state.dataVersion + 1 }); // screens reload even if nothing came
+  return result;
 }

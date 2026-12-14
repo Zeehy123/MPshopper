@@ -9,6 +9,7 @@ import Stats from "./pages/Stats";
 import Profile from "./pages/Profile";
 import Pantry from "./pages/Pantry";
 import More from "./pages/More";
+import Household from "./pages/Household";
 
 export default function App() {
   return (
@@ -26,6 +27,7 @@ export default function App() {
           <Route path="/profile" element={<Profile />} />
           <Route path="/pantry" element={<Pantry />} />
           <Route path="/more" element={<More />} />
+          <Route path="/household" element={<Household />} />
         </Routes>
       </main>
     </>

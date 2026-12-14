@@ -14,6 +14,16 @@ async function must(table, id, label) {
 }
 
 // a trip item whose product was deleted has no productId to look up
+// every category that has the same name as this one (see getCategories)
+async function sameCategoryIds(id) {
+  const c = await db.categories.get(id);
+  if (!c) return [id];
+  const name = c.name.trim().toLowerCase();
+  return (await db.categories.toArray())
+    .filter((x) => x.name.trim().toLowerCase() === name)
+    .map((x) => x.id);
+}
+
 // two products may not share a barcode, or scanning could not tell them apart
 async function assertBarcodeFree(code, exceptId = null) {
   if (!code) return;
@@ -111,10 +121,30 @@ async function tripOut(t) {
 }
 
 // ---------- the cart (open trip) ----------
+// People sharing a household can each start a cart while offline. Keep the oldest one
+// (every device picks the same) and move everything else into it, so no item is hidden.
+async function mergeOpenCarts([keep, ...extras]) {
+  await tx(async () => {
+    for (const t of extras) {
+      const items = await db.tripItems.where("tripId").equals(t.id).toArray();
+      for (const item of items) {
+        item.tripId = keep.id;
+        await save("tripItems", item);
+      }
+      if (keep.budget == null && t.budget != null) keep.budget = t.budget;
+      if (!keep.storeId && t.storeId) keep.storeId = t.storeId;
+      await remove("trips", t);
+    }
+    await save("trips", keep);
+  });
+}
+
 async function findOrCreateCart() {
-  const open = (await db.trips.toArray())
+  const openTrips = (await db.trips.toArray())
     .filter((t) => !t.isCompleted)
-    .sort((a, b) => b.date.localeCompare(a.date))[0];
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  if (openTrips.length > 1) await mergeOpenCarts(openTrips);
+  const open = openTrips[0];
   if (open) return tripOut(open);
   const trip = {
     id: newId(),
@@ -212,7 +242,10 @@ const localApi = {
     let list = await db.products.toArray();
     if (search)
       list = list.filter((p) => p.name.toLowerCase().includes(search));
-    if (category) list = list.filter((p) => p.categoryId === category);
+    if (category) {
+      const ids = new Set(await sameCategoryIds(category));
+      list = list.filter((p) => ids.has(p.categoryId));
+    }
     list.sort((a, b) => a.name.localeCompare(b.name));
     return Promise.all(list.map(productOut));
   },
@@ -342,11 +375,17 @@ const localApi = {
   },
 
   // ----- categories and stores -----
-  getCategories: async () =>
-    (await db.categories.orderBy("name").toArray()).map((c) => ({
-      id: c.id,
-      name: c.name,
-    })),
+  // Two people can both create "Dairy" while offline, which leaves two categories with
+  // one name. Show it once, using the same one everywhere.
+  getCategories: async () => {
+    const byName = new Map();
+    for (const c of await db.categories.orderBy("name").toArray()) {
+      const key = c.name.trim().toLowerCase();
+      const seen = byName.get(key);
+      if (!seen || c.id < seen.id) byName.set(key, { id: c.id, name: c.name });
+    }
+    return [...byName.values()];
+  },
 
   createCategory: async ({ name }) => {
     const clean = String(name || "").trim();

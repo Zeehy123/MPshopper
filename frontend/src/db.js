@@ -55,3 +55,13 @@ export async function remove(table, record) {
     at: now(),
   });
 }
+
+// Empties this device's copy of the data (used when the account switches to, or away
+// from, a household's shared data). The signed-in user is remembered.
+export async function resetLocalData() {
+  const userId = (await db.meta.get("userId"))?.value;
+  await db.transaction("rw", db.tables, async () => {
+    await Promise.all(db.tables.map((t) => t.clear()));
+    if (userId !== undefined) await db.meta.put({ key: "userId", value: userId });
+  });
+}

@@ -5,7 +5,10 @@ from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from .models import Category, PantryItem, Product, Tombstone, Trip, TripItem
+from .households import data_owner, household_of
+from .models import (
+    Category, Household, Membership, PantryItem, Product, Tombstone, Trip, TripItem,
+)
 
 
 class SyncPullTests(TestCase):
@@ -346,3 +349,240 @@ class ProductDeleteKeepsHistoryTests(TestCase):
         self.assertIsNone(item.product)
         self.assertEqual(item.product_name, 'Tomatoes')
         self.assertTrue(Tombstone.objects.filter(table='products', owner=user).exists())
+
+
+def make_user(name):
+    return get_user_model().objects.create_user(username=name, password='test-password')
+
+
+def api_for(user):
+    client = APIClient()
+    client.force_authenticate(user=user)
+    return client
+
+
+class HouseholdTests(TestCase):
+    def setUp(self):
+        self.owner = make_user('amara')
+        self.member = make_user('chidi')
+        self.owner_api = api_for(self.owner)
+        self.member_api = api_for(self.member)
+
+    def _create(self, name='The Okafors'):
+        return self.owner_api.post('/api/household/', {'name': name}, format='json')
+
+    def test_creating_a_household_gives_an_invite_code(self):
+        response = self._create()
+        self.assertEqual(response.status_code, 201)
+        household = response.data['household']
+        self.assertEqual(household['name'], 'The Okafors')
+        self.assertEqual(len(household['invite_code']), 8)
+        self.assertTrue(household['is_owner'])
+        self.assertEqual(household_of(self.owner).owner, self.owner)
+
+    def test_a_name_is_required(self):
+        self.assertEqual(self._create('   ').status_code, 400)
+
+    def test_you_cannot_create_two_households(self):
+        self._create()
+        self.assertEqual(self._create('Another').status_code, 400)
+
+    def test_someone_can_join_with_the_code_however_it_is_typed(self):
+        code = self._create().data['household']['invite_code']
+        typed = f'{code[:4]}-{code[4:]}'.lower()
+        response = self.member_api.post('/api/household/join/', {'code': typed}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data_owner(self.member), self.owner)
+        names = [m['username'] for m in response.data['household']['members']]
+        self.assertEqual(names, ['amara', 'chidi'])
+
+    def test_a_wrong_code_is_rejected(self):
+        self._create()
+        response = self.member_api.post('/api/household/join/', {'code': 'ZZZZZZZZ'}, format='json')
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(data_owner(self.member), self.member)
+
+    def test_you_cannot_join_while_already_in_a_household(self):
+        code = self._create().data['household']['invite_code']
+        self.member_api.post('/api/household/join/', {'code': code}, format='json')
+        other = make_user('ife')
+        other_api = api_for(other)
+        other_api.post('/api/household/', {'name': 'Ife house'}, format='json')
+        again = self.member_api.post(
+            '/api/household/join/',
+            {'code': Household.objects.get(owner=other).invite_code},
+            format='json',
+        )
+        self.assertEqual(again.status_code, 400)
+
+    def test_a_full_household_refuses_new_members(self):
+        code = self._create().data['household']['invite_code']
+        household = Household.objects.get(owner=self.owner)
+        for i in range(9):
+            Membership.objects.create(user=make_user(f'filler{i}'), household=household)
+        response = self.member_api.post('/api/household/join/', {'code': code}, format='json')
+        self.assertEqual(response.status_code, 400)
+
+    def test_a_member_can_leave_and_gets_their_own_data_back(self):
+        code = self._create().data['household']['invite_code']
+        self.member_api.post('/api/household/join/', {'code': code}, format='json')
+        response = self.member_api.post('/api/household/leave/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data_owner(self.member), self.member)
+
+    def test_the_creator_cannot_leave_only_dissolve(self):
+        self._create()
+        self.assertEqual(self.owner_api.post('/api/household/leave/').status_code, 400)
+
+    def test_dissolving_frees_every_member_and_keeps_the_shared_data(self):
+        code = self._create().data['household']['invite_code']
+        self.member_api.post('/api/household/join/', {'code': code}, format='json')
+        Product.objects.create(owner=self.owner, name='Rice', unit='bag', current_price='5000')
+
+        self.assertEqual(self.owner_api.delete('/api/household/').status_code, 200)
+
+        self.assertFalse(Household.objects.exists())
+        self.assertEqual(data_owner(self.member), self.member)
+        self.assertTrue(Product.objects.filter(owner=self.owner, name='Rice').exists())
+
+    def test_only_the_creator_can_dissolve(self):
+        code = self._create().data['household']['invite_code']
+        self.member_api.post('/api/household/join/', {'code': code}, format='json')
+        self.assertEqual(self.member_api.delete('/api/household/').status_code, 403)
+        self.assertTrue(Household.objects.exists())
+
+    def test_a_new_code_makes_the_old_one_useless(self):
+        old = self._create().data['household']['invite_code']
+        new = self.owner_api.post('/api/household/code/').data['household']['invite_code']
+        self.assertNotEqual(old, new)
+        response = self.member_api.post('/api/household/join/', {'code': old}, format='json')
+        self.assertEqual(response.status_code, 404)
+
+    def test_the_creator_can_remove_a_member(self):
+        code = self._create().data['household']['invite_code']
+        self.member_api.post('/api/household/join/', {'code': code}, format='json')
+        response = self.owner_api.post(
+            '/api/household/remove/', {'user_id': self.member.id}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data_owner(self.member), self.member)
+
+    def test_a_member_cannot_remove_anyone_or_change_the_code(self):
+        code = self._create().data['household']['invite_code']
+        self.member_api.post('/api/household/join/', {'code': code}, format='json')
+        self.assertEqual(self.member_api.post('/api/household/code/').status_code, 403)
+        self.assertEqual(
+            self.member_api.post('/api/household/remove/', {'user_id': self.owner.id}, format='json').status_code,
+            403,
+        )
+
+    def test_status_is_empty_when_you_are_in_no_household(self):
+        response = self.member_api.get('/api/household/')
+        self.assertIsNone(response.data['household'])
+
+
+class SharedDataSyncTests(TestCase):
+    def setUp(self):
+        self.owner = make_user('amara')
+        self.member = make_user('chidi')
+        household = Household.objects.create(name='Home', owner=self.owner, invite_code='ABCD2345')
+        Membership.objects.create(user=self.member, household=household)
+        self.owner_api = api_for(self.owner)
+        self.member_api = api_for(self.member)
+        self.scope = str(self.owner.pk)
+
+    def _push(self, api, upserts, scope):
+        extra = {} if scope is None else {'HTTP_X_DATA_SCOPE': scope}
+        return api.post(
+            '/api/sync/push/', {'upserts': upserts, 'deletes': []}, format='json', **extra)
+
+    def test_a_member_sees_the_creators_shelf(self):
+        Product.objects.create(owner=self.owner, name='Rice', unit='bag', current_price='5000')
+        response = self.member_api.get('/api/sync/pull/', HTTP_X_DATA_SCOPE=self.scope)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([p['name'] for p in response.data['changes']['products']], ['Rice'])
+        self.assertEqual(response.data['scope'], self.scope)
+
+    def test_what_a_member_saves_is_visible_to_the_creator(self):
+        cid = '66666666-6666-6666-6666-666666666666'
+        response = self._push(self.member_api, {'categories': [{
+            'id': cid, 'name': 'Dairy', 'updated_at': timezone.now().isoformat(),
+        }]}, self.scope)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Category.objects.get(client_id=cid).owner, self.owner)
+        seen = self.owner_api.get('/api/sync/pull/', HTTP_X_DATA_SCOPE=self.scope)
+        self.assertEqual([c['name'] for c in seen.data['changes']['categories']], ['Dairy'])
+
+    def test_a_device_still_holding_personal_data_is_turned_away(self):
+        stale = str(self.member.pk)
+        self.assertEqual(self.member_api.get('/api/sync/pull/', HTTP_X_DATA_SCOPE=stale).status_code, 409)
+        pushed = self._push(self.member_api, {'categories': [{
+            'id': '77777777-7777-7777-7777-777777777777', 'name': 'Stale',
+            'updated_at': timezone.now().isoformat(),
+        }]}, stale)
+        self.assertEqual(pushed.status_code, 409)
+        self.assertFalse(Category.objects.exists())
+
+    def test_an_older_app_with_no_header_counts_as_personal(self):
+        self.assertEqual(self.member_api.get('/api/sync/pull/').status_code, 409)
+        loner = make_user('ife')
+        self.assertEqual(api_for(loner).get('/api/sync/pull/').status_code, 200)
+
+    def test_an_empty_device_can_ask_which_data_it_should_hold(self):
+        response = self.member_api.get('/api/sync/pull/', HTTP_X_DATA_SCOPE='unset')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['scope'], self.scope)
+
+    def test_a_removed_member_is_turned_away_from_the_old_data(self):
+        Membership.objects.filter(user=self.member).delete()
+        response = self.member_api.get('/api/sync/pull/', HTTP_X_DATA_SCOPE=self.scope)
+        self.assertEqual(response.status_code, 409)
+        mine = self.member_api.get('/api/sync/pull/', HTTP_X_DATA_SCOPE=str(self.member.pk))
+        self.assertEqual(mine.status_code, 200)
+
+    def test_households_cannot_see_each_other(self):
+        Product.objects.create(owner=self.owner, name='Rice', unit='bag', current_price='5000')
+        stranger = make_user('stranger')
+        response = api_for(stranger).get('/api/sync/pull/', HTTP_X_DATA_SCOPE=str(stranger.pk))
+        self.assertEqual(response.data['changes']['products'], [])
+
+
+class SharedDataConflictTests(TestCase):
+    """Things that go wrong when several people edit the same shelf."""
+
+    def setUp(self):
+        self.user = make_user('amara')
+        self.api = api_for(self.user)
+
+    def _push(self, upserts):
+        return self.api.post(
+            '/api/sync/push/', {'upserts': upserts, 'deletes': []}, format='json')
+
+    def test_two_categories_with_the_same_name_do_not_block_sync(self):
+        now = timezone.now().isoformat()
+        response = self._push({'categories': [
+            {'id': '88888888-8888-8888-8888-888888888888', 'name': 'Dairy', 'updated_at': now},
+            {'id': '99999999-9999-9999-9999-999999999999', 'name': 'Dairy', 'updated_at': now},
+        ]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Category.objects.filter(name='Dairy').count(), 2)
+
+    def test_a_record_for_something_someone_deleted_is_skipped_not_fatal(self):
+        now = timezone.now().isoformat()
+        response = self._push({'priceHistory': [{
+            'id': 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+            'product_id': 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',
+            'store_id': None, 'price': '100', 'recorded_at': now, 'updated_at': now,
+        }]})
+        self.assertEqual(response.status_code, 200)
+
+    def test_an_item_added_to_a_trip_someone_else_deleted_is_skipped_not_fatal(self):
+        now = timezone.now().isoformat()
+        response = self._push({'tripItems': [{
+            'id': 'cccccccc-cccc-cccc-cccc-cccccccccccc',
+            'trip_id': 'dddddddd-dddd-dddd-dddd-dddddddddddd',
+            'product_id': None, 'product_name': 'Rice', 'product_unit': 'bag',
+            'quantity': '1', 'price_paid': '5000', 'is_checked': False,
+            'created_at': now, 'updated_at': now,
+        }]})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(TripItem.objects.exists())
